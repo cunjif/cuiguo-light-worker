@@ -992,6 +992,10 @@ const useSettingStore = defineStore("settingStore", {
         lspConfigData: null,
         /** @type {Object<string, string>} LSP 服务器状态映射 */
         lspServerStatus: {},
+        /** @type {string} LSP 导入提示消息 */
+        lspImportMsg: '',
+        /** @type {boolean} LSP 导入是否成功 */
+        lspImportSuccess: false,
     }),
 
     getters: {
@@ -1130,6 +1134,41 @@ const useSettingStore = defineStore("settingStore", {
                 const result = await window.LSPConfigManager.saveConfig(config);
                 if (result && result.success) {
                     this.lspConfigData = config;
+                }
+                return result;
+            } catch (e) {
+                return { success: false, error: String(e) };
+            }
+        },
+
+        async importLspPlugin(fileData) {
+            try {
+                if (!window.lspPluginAPI) return { success: false, error: 'lspPluginAPI not available' };
+                const result = await window.lspPluginAPI.importConfig(fileData);
+                if (result && result.success) {
+                    await this.loadLspConfig();
+                }
+                return result;
+            } catch (e) {
+                return { success: false, error: String(e) };
+            }
+        },
+
+        async exportLspPlugin(language) {
+            try {
+                if (!window.lspPluginAPI) return { success: false, error: 'lspPluginAPI not available' };
+                return await window.lspPluginAPI.exportConfig(language);
+            } catch (e) {
+                return { success: false, error: String(e) };
+            }
+        },
+
+        async uninstallLspPlugin(language) {
+            try {
+                if (!window.lspPluginAPI) return { success: false, error: 'lspPluginAPI not available' };
+                const result = await window.lspPluginAPI.uninstall(language);
+                if (result && result.success) {
+                    await this.loadLspConfig();
                 }
                 return result;
             } catch (e) {

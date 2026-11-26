@@ -24,7 +24,40 @@ class LSPConfigPersistence {
                 return null;
             }
             const data = fs.readFileSync(this.configFile, 'utf-8');
-            return JSON.parse(data);
+            const parsed = JSON.parse(data);
+            if (!parsed || typeof parsed !== 'object') {
+                return null;
+            }
+            const defaults = {
+                enabled: false,
+                triggerCharacters: ['.', '('],
+            };
+            for (const language of Object.keys(parsed)) {
+                try {
+                    const config = parsed[language];
+                    if (!config || typeof config !== 'object') {
+                        continue;
+                    }
+                    if (config.enabled === undefined) {
+                        config.enabled = defaults.enabled;
+                    }
+                    if (!config.triggerCharacters || !Array.isArray(config.triggerCharacters)) {
+                        config.triggerCharacters = [...defaults.triggerCharacters];
+                    }
+                    if (!config.args || !Array.isArray(config.args)) {
+                        config.args = [];
+                    }
+                    if (config.command === undefined) {
+                        config.command = '';
+                    }
+                    if (config.rootUri === undefined) {
+                        config.rootUri = '';
+                    }
+                } catch (e) {
+                    continue;
+                }
+            }
+            return parsed;
         } catch (err) {
             return null;
         }

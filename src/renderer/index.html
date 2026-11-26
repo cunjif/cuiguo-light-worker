@@ -1515,6 +1515,43 @@
                     </v-card-text>
                     <v-divider class="flex-shrink-0"></v-divider>
                     <v-card-actions class="pa-3 flex-shrink-0">
+                        <v-menu>
+                            <template v-slot:activator="{ props }">
+                                <v-btn variant="outlined" size="small" v-bind="props">导入配置</v-btn>
+                            </template>
+                            <v-card class="pa-3" max-width="320">
+                                <input type="file" accept=".json" ref="lspImportInput" style="display:none"
+                                    @change="handleLspImport($event)" />
+                                <v-btn variant="flat" color="primary" size="small" block
+                                    @click="$refs.lspImportInput.click()">选择 JSON 文件导入</v-btn>
+                                <div v-if="settingStore.lspImportMsg" class="text-caption mt-2"
+                                    :class="settingStore.lspImportSuccess ? 'text-green' : 'text-red'">
+                                    {{ settingStore.lspImportMsg }}
+                                </div>
+                            </v-card>
+                        </v-menu>
+                        <v-menu>
+                            <template v-slot:activator="{ props }">
+                                <v-btn variant="outlined" size="small" class="ml-2" v-bind="props">导出配置</v-btn>
+                            </template>
+                            <v-list density="compact">
+                                <v-list-item v-for="lang in Object.keys(settingStore.lspConfigData || {})"
+                                    :key="lang" @click="handleLspExport(lang)">
+                                    <v-list-item-title>{{ lang }}</v-list-item-title>
+                                </v-list-item>
+                            </v-list>
+                        </v-menu>
+                        <v-menu>
+                            <template v-slot:activator="{ props }">
+                                <v-btn variant="outlined" size="small" color="error" class="ml-2" v-bind="props">卸载插件</v-btn>
+                            </template>
+                            <v-list density="compact">
+                                <v-list-item v-for="lang in Object.keys(settingStore.lspConfigData || {})"
+                                    :key="lang" @click="handleLspUninstall(lang)">
+                                    <v-list-item-title>{{ lang }}</v-list-item-title>
+                                </v-list-item>
+                            </v-list>
+                        </v-menu>
                         <v-spacer></v-spacer>
                         <v-btn variant="outlined" @click="settingStore.lspConfigDialog = false">关闭</v-btn>
                         <v-btn variant="flat" color="primary" @click="settingStore.saveLspConfig(settingStore.lspConfigData)">保存配置</v-btn>
@@ -2380,9 +2417,19 @@
     <!-- 3.1.2.2b LSP 桥接层模块 -->
     <script src="js/lsp/lsp-server-status-manager.js"></script>
     <script src="js/lsp/lsp-config-manager.js"></script>
+    <script src="js/lsp/lsp-capability-checker.js"></script>
+    <script src="js/lsp/lsp-diagnostic-manager.js"></script>
     <script src="js/lsp/lsp-bridge.js"></script>
+    <script src="js/lsp/lsp-incremental-sync-calculator.js"></script>
     <script src="js/lsp/lsp-document-sync-manager.js"></script>
     <script src="js/lsp/lsp-completion-provider-registry.js"></script>
+    <script src="js/lsp/lsp-signature-help-provider-registry.js"></script>
+    <script src="js/lsp/lsp-references-provider-registry.js"></script>
+    <script src="js/lsp/lsp-rename-provider-registry.js"></script>
+    <script src="js/lsp/lsp-document-symbol-provider-registry.js"></script>
+    <script src="js/lsp/lsp-folding-range-provider-registry.js"></script>
+    <script src="js/lsp/lsp-idle-auto-stop-manager.js"></script>
+    <script src="js/lsp/lsp-file-watcher-manager.js"></script>
     <!-- 3.1.2.3 Markdown 富渲染管道 -->
     <script src="js/markdown-render.js"></script>
     <!-- 3.1.1 Editor 快捷键模块 -->

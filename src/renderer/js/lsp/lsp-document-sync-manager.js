@@ -1,6 +1,7 @@
 const LSPDocumentSyncManager = {
     _documents: new Map(),
     _debounceTimers: new Map(),
+    _syncModeMap: new Map(),
 
     onModelCreated(model, language) {
         const uri = model.uri.toString();
@@ -29,11 +30,27 @@ const LSPDocumentSyncManager = {
 
         this._debounceTimers.set(uri, setTimeout(() => {
             doc.version++;
+            const syncMode = this._syncModeMap.get(doc.language) || 'full';
             try {
-                window.LSPBridge.sendNotification(doc.language, 'textDocument/didChange', {
-                    textDocument: { uri, version: doc.version },
-                    contentChanges: [{ text: model.getValue() }],
-                });
+                if (syncMode === 'incremental' && window.LSPIncrementalSyncCalculator) {
+                    const incrementalChanges = window.LSPIncrementalSyncCalculator.calculateIncrementalChanges(event);
+                    if (incrementalChanges && !window.LSPIncrementalSyncCalculator.shouldDegradeToFullSync(incrementalChanges)) {
+                        window.LSPBridge.sendNotification(doc.language, 'textDocument/didChange', {
+                            textDocument: { uri, version: doc.version },
+                            contentChanges: incrementalChanges,
+                        });
+                    } else {
+                        window.LSPBridge.sendNotification(doc.language, 'textDocument/didChange', {
+                            textDocument: { uri, version: doc.version },
+                            contentChanges: [{ text: model.getValue() }],
+                        });
+                    }
+                } else {
+                    window.LSPBridge.sendNotification(doc.language, 'textDocument/didChange', {
+                        textDocument: { uri, version: doc.version },
+                        contentChanges: [{ text: model.getValue() }],
+                    });
+                }
             } catch (e) {}
             this._debounceTimers.delete(uri);
         }, 500));
@@ -73,6 +90,14 @@ const LSPDocumentSyncManager = {
                 });
             } catch (e) {}
         }
+    },
+
+    setSyncMode(language, mode) {
+        this._syncModeMap.set(language, mode);
+    },
+
+    getSyncMode(language) {
+        return this._syncModeMap.get(language) || 'full';
     },
 };
 

@@ -1791,6 +1791,51 @@ const app = createApp({
             }
         };
 
+        const handleLspImport = async (event) => {
+            const file = event.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = async (e) => {
+                const fileData = { name: file.name, data: Array.from(new Uint8Array(e.target.result)) };
+                const result = await settingStore.importLspPlugin(fileData);
+                settingStore.lspImportMsg = result.message || (result.success ? '导入成功' : '导入失败');
+                settingStore.lspImportSuccess = result.success;
+                if (result.success) {
+                    snackbarStore.showSuccessMessage(result.message);
+                } else {
+                    snackbarStore.showErrorMessage(result.message);
+                }
+                setTimeout(() => { settingStore.lspImportMsg = ''; }, 3000);
+            };
+            reader.readAsArrayBuffer(file);
+            event.target.value = '';
+        };
+
+        const handleLspExport = async (language) => {
+            const result = await settingStore.exportLspPlugin(language);
+            if (result.success && result.data) {
+                const blob = new Blob([result.data], { type: 'application/json' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `lsp-config-${language}.json`;
+                a.click();
+                URL.revokeObjectURL(url);
+                snackbarStore.showSuccessMessage(`已导出 ${language} 配置`);
+            } else {
+                snackbarStore.showErrorMessage(result.message || '导出失败');
+            }
+        };
+
+        const handleLspUninstall = async (language) => {
+            const result = await settingStore.uninstallLspPlugin(language);
+            if (result.success) {
+                snackbarStore.showSuccessMessage(result.message);
+            } else {
+                snackbarStore.showErrorMessage(result.message || '卸载失败');
+            }
+        };
+
         // ======================================================================
         // 生命周期钩子
         // ======================================================================
@@ -1981,6 +2026,9 @@ const app = createApp({
             getProviderDisplayName,
             maskApiKey,
             handleSkillDrop,
+            handleLspImport,
+            handleLspExport,
+            handleLspUninstall,
             isDragging,
             onDragEnter,
             onDragOver,

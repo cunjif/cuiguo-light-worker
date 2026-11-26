@@ -19,6 +19,8 @@ class LSPProcessManager {
     constructor() {
         this.servers = new Map();
         this.statusCallbacks = new Set();
+        this.diagnosticCallbacks = new Set();
+        this.capabilityChangeCallbacks = new Set();
         this.requestIdCounter = 0;
         this.pendingRequests = new Map();
         this.restartCounts = new Map();
@@ -104,6 +106,34 @@ class LSPProcessManager {
                             documentationFormat: ['markdown', 'plaintext'],
                         },
                     },
+                    signatureHelp: {
+                        dynamicRegistration: false,
+                        signatureInformation: {
+                            documentationFormat: ['markdown', 'plaintext'],
+                        },
+                    },
+                    references: {
+                        dynamicRegistration: false,
+                    },
+                    rename: {
+                        dynamicRegistration: false,
+                        prepareSupport: true,
+                    },
+                    documentSymbol: {
+                        dynamicRegistration: false,
+                        hierarchicalDocumentSymbolSupport: true,
+                    },
+                    foldingRange: {
+                        dynamicRegistration: false,
+                    },
+                },
+                workspace: {
+                    fileOperations: {
+                        dynamicRegistration: false,
+                    },
+                    didChangeWatchedFiles: {
+                        dynamicRegistration: true,
+                    },
                 },
             },
         };
@@ -164,14 +194,51 @@ class LSPProcessManager {
         if (message.id !== undefined && message.result !== undefined) {
             const pending = this.pendingRequests.get(message.id);
             if (pending) {
-                pending.resolve(message.result);
+                if (pending.cancelled) {
+                    pending.resolve({ requestId: message.id, result: null });
+                } else {
+                    pending.resolve({ requestId: message.id, result: message.result });
+                }
                 this.pendingRequests.delete(message.id);
             }
         } else if (message.id !== undefined && message.error !== undefined) {
             const pending = this.pendingRequests.get(message.id);
             if (pending) {
-                pending.resolve(null);
+                pending.resolve({ requestId: message.id, result: null });
                 this.pendingRequests.delete(message.id);
+            }
+        } else if (message.id === undefined && message.method !== undefined) {
+            if (message.method === 'textDocument/publishDiagnostics') {
+                const params = message.params || {};
+                for (const callback of this.diagnosticCallbacks) {
+                    try {
+                        callback(language, params.uri, params.diagnostics || []);
+                    } catch (e) {
+                    }
+                }
+            } else if (message.method === 'client/registerCapability') {
+                const params = message.params || {};
+                const registrations = params.registrations || [];
+                const serverInfo = this.servers.get(language);
+                if (serverInfo && serverInfo.capabilities) {
+                    for (const reg of registrations) {
+                        try {
+                            const method = reg.method || '';
+                            const regOptions = reg.registerOptions || {};
+                            if (method.startsWith('textDocument/')) {
+                                const capField = method.replace('textDocument/', '') + 'Provider';
+                                serverInfo.capabilities[capField] = regOptions;
+                            }
+                        } catch (e) {}
+                    }
+                    for (const callback of this.capabilityChangeCallbacks) {
+                        try {
+                            callback(language, serverInfo.capabilities);
+                        } catch (e) {}
+                    }
+                }
+            } else {
+                console.log(`[LSP ${language}] Unhandled notification: ${message.method}`);
             }
         }
     }
@@ -182,7 +249,7 @@ class LSPProcessManager {
 
         this.pendingRequests.forEach((pending, id) => {
             if (pending.language === language) {
-                pending.resolve(null);
+                pending.resolve({ requestId: id, result: null });
                 this.pendingRequests.delete(id);
             }
         });
@@ -238,11 +305,29 @@ class LSPProcessManager {
         this._sendNotificationInternal(language, method, params);
     }
 
+    cancelRequest(language, requestId) {
+        const pending = this.pendingRequests.get(requestId);
+        if (pending && pending.language === language) {
+            pending.cancelled = true;
+            this._sendNotificationInternal(language, '$/cancelRequest', { id: requestId });
+        }
+    }
+
+    getCapabilities(language) {
+        const serverInfo = this.servers.get(language);
+        return serverInfo ? serverInfo.capabilities : null;
+    }
+
+    onCapabilityChanged(callback) {
+        this.capabilityChangeCallbacks.add(callback);
+        return () => this.capabilityChangeCallbacks.delete(callback);
+    }
+
     _sendRequestInternal(language, method, params, timeoutMs) {
         return new Promise((resolve) => {
             const serverInfo = this.servers.get(language);
             if (!serverInfo || !serverInfo.process || !serverInfo.process.stdin.writable) {
-                resolve(null);
+                resolve({ requestId: -1, result: null });
                 return;
             }
 
@@ -254,7 +339,7 @@ class LSPProcessManager {
                 params: params || {},
             };
 
-            this.pendingRequests.set(id, { resolve, language });
+            this.pendingRequests.set(id, { resolve, language, cancelled: false });
 
             const body = JSON.stringify(message);
             const header = `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n`;
@@ -263,14 +348,14 @@ class LSPProcessManager {
                 serverInfo.process.stdin.write(header + body);
             } catch (e) {
                 this.pendingRequests.delete(id);
-                resolve(null);
+                resolve({ requestId: id, result: null });
                 return;
             }
 
             setTimeout(() => {
                 if (this.pendingRequests.has(id)) {
                     this.pendingRequests.delete(id);
-                    resolve(null);
+                    resolve({ requestId: id, result: null });
                 }
             }, timeoutMs);
         });
@@ -307,6 +392,11 @@ class LSPProcessManager {
         return () => this.statusCallbacks.delete(callback);
     }
 
+    onDiagnostics(callback) {
+        this.diagnosticCallbacks.add(callback);
+        return () => this.diagnosticCallbacks.delete(callback);
+    }
+
     _setStatus(language, status) {
         const serverInfo = this.servers.get(language);
         if (serverInfo) {
@@ -322,13 +412,15 @@ class LSPProcessManager {
 
     _startMemoryCheck() {
         if (this.memoryCheckInterval) return;
-        this.memoryCheckInterval = setInterval(() => {
+        this.memoryCheckInterval = setInterval(async () => {
             for (const [language, serverInfo] of this.servers) {
                 if (!serverInfo.process || serverInfo.process.killed) continue;
                 try {
-                    const mem = process.memoryUsage();
-                    if (mem.rss > MEMORY_LIMIT_MB * 1024 * 1024) {
-                        console.warn(`[LSP ${language}] Memory limit exceeded, restarting...`);
+                    const pid = serverInfo.process.pid;
+                    if (!pid) continue;
+                    const memBytes = await this._getProcessMemory(pid);
+                    if (memBytes !== null && memBytes > MEMORY_LIMIT_MB * 1024 * 1024) {
+                        console.warn(`[LSP ${language}] Memory limit exceeded (${Math.round(memBytes / 1024 / 1024)}MB), restarting...`);
                         this.stopLanguageServer(language).then(() => {
                             setTimeout(() => {
                                 this.startLanguageServer(language, serverInfo.command, serverInfo.args, serverInfo.rootUri);
@@ -339,6 +431,40 @@ class LSPProcessManager {
                 }
             }
         }, 60000);
+    }
+
+    async _getProcessMemory(pid) {
+        try {
+            const platform = os.platform();
+            if (platform === 'win32') {
+                const { execSync } = await import('child_process');
+                const output = execSync(`wmic process where processid=${pid} get workingsetsize`, { encoding: 'utf-8', timeout: 5000 });
+                const lines = output.trim().split('\n').filter(l => l.trim() && !l.toLowerCase().includes('workingsetsize'));
+                if (lines.length > 0) {
+                    return parseInt(lines[0].trim(), 10);
+                }
+                return null;
+            } else if (platform === 'linux') {
+                const fs = await import('fs');
+                const status = fs.readFileSync(`/proc/${pid}/status`, 'utf-8');
+                const vmRssMatch = status.match(/VmRSS:\s+(\d+)\s+kB/);
+                if (vmRssMatch) {
+                    return parseInt(vmRssMatch[1], 10) * 1024;
+                }
+                return null;
+            } else if (platform === 'darwin') {
+                const { execSync } = await import('child_process');
+                const output = execSync(`ps -p ${pid} -o rss=`, { encoding: 'utf-8', timeout: 5000 });
+                const rss = parseInt(output.trim(), 10);
+                if (!isNaN(rss)) {
+                    return rss * 1024;
+                }
+                return null;
+            }
+            return null;
+        } catch (e) {
+            return null;
+        }
     }
 
     stopAllServers() {

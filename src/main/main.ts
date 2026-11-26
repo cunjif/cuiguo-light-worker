@@ -26,6 +26,8 @@ import { initializeMcpServers, getMcpServersDir, BUILTIN_SERVERS } from './mcp-m
 import { LSPProcessManager, LSP_SERVER_STATUS } from './lsp/lsp-process-manager.js';
 // @ts-ignore
 import { LSPConfigPersistence } from './lsp/lsp-config-persistence.js';
+// @ts-ignore
+import { LSPPluginPackManager } from './lsp/lsp-plugin-pack-manager.js';
 
 import path from 'path';
 import os from 'os';
@@ -283,6 +285,7 @@ const activeClients = new Map<string, Client | HttpClient>();
 
 const lspProcessManager = new LSPProcessManager();
 const lspConfigPersistence = new LSPConfigPersistence();
+const lspPluginPackManager = new LSPPluginPackManager(lspProcessManager);
 
 // Register IPC handlers for a MCP server
 function registerIpcHandlers(
@@ -1315,6 +1318,10 @@ app.whenReady().then(async () => {
     BrowserWindow.getAllWindows().forEach(w => w.webContents.send('lsp:status-changed', { language, status }));
   });
 
+  lspProcessManager.onDiagnostics((language: string, uri: string, diagnostics: any[]) => {
+    BrowserWindow.getAllWindows().forEach(w => w.webContents.send('lsp:diagnostics', { language, uri, diagnostics }));
+  });
+
   ipcMain.handle('lsp:start', async (_event, language: string, command: string, args: string[], rootUri: string) => {
     return lspProcessManager.startLanguageServer(language, command, args, rootUri);
   });
@@ -1336,12 +1343,37 @@ app.whenReady().then(async () => {
     return lspProcessManager.getStatus(language);
   });
 
+  ipcMain.handle('lsp:cancelRequest', (_event, language: string, requestId: number) => {
+    lspProcessManager.cancelRequest(language, requestId);
+    return { success: true };
+  });
+
+  ipcMain.handle('lsp:capabilities', (_event, language: string) => {
+    return lspProcessManager.getCapabilities(language);
+  });
+
   ipcMain.handle('lsp-config:save', (_event, config: any) => {
     return lspConfigPersistence.save(config);
   });
 
   ipcMain.handle('lsp-config:load', () => {
     return lspConfigPersistence.load();
+  });
+
+  ipcMain.handle('lsp-plugin:install', async (_event, packageName: string) => {
+    return lspPluginPackManager.install(packageName);
+  });
+
+  ipcMain.handle('lsp-plugin:uninstall', async (_event, language: string) => {
+    return lspPluginPackManager.uninstall(language);
+  });
+
+  ipcMain.handle('lsp-plugin:import', async (_event, fileData: any) => {
+    return lspPluginPackManager.importConfig(fileData);
+  });
+
+  ipcMain.handle('lsp-plugin:export', async (_event, language: string) => {
+    return lspPluginPackManager.exportConfig(language);
   });
 
 });

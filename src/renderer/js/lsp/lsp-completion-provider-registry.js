@@ -10,7 +10,7 @@ const LSPCompletionProviderRegistry = {
                         }
 
                         const uri = model.uri.toString();
-                        const result = await window.LSPBridge.sendRequest(
+                        const { result } = await window.LSPBridge.sendRequest(
                             language,
                             'textDocument/completion',
                             {

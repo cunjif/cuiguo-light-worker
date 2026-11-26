@@ -177,7 +177,7 @@ const DefinitionProviderRegistry = {
         try {
             if (!window.LSPBridge.isLanguageServerReady(language)) return null;
 
-            const result = await window.LSPBridge.sendRequest(
+            const { result } = await window.LSPBridge.sendRequest(
                 language,
                 'textDocument/definition',
                 {

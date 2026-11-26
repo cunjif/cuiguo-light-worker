@@ -485,11 +485,28 @@ contextBridge.exposeInMainWorld('lspAPI', {
   removeStatusChangedListener: () => {
     ipcRenderer.removeAllListeners('lsp:status-changed');
   },
+  onDiagnostics: (callback: (data: { language: string, uri: string, diagnostics: any[] }) => void) => {
+    ipcRenderer.on('lsp:diagnostics', (_event: Electron.IpcRendererEvent, data: { language: string, uri: string, diagnostics: any[] }) => callback(data));
+  },
+  removeDiagnosticsListener: () => {
+    ipcRenderer.removeAllListeners('lsp:diagnostics');
+  },
+  cancelRequest: (language: string, requestId: number) =>
+    ipcRenderer.invoke('lsp:cancelRequest', language, requestId),
+  getCapabilities: (language: string) =>
+    ipcRenderer.invoke('lsp:capabilities', language),
 });
 
 contextBridge.exposeInMainWorld('lspConfigAPI', {
   save: (config: any) => ipcRenderer.invoke('lsp-config:save', config),
   load: () => ipcRenderer.invoke('lsp-config:load'),
+});
+
+contextBridge.exposeInMainWorld('lspPluginAPI', {
+  install: (packageName: string) => ipcRenderer.invoke('lsp-plugin:install', packageName),
+  uninstall: (language: string) => ipcRenderer.invoke('lsp-plugin:uninstall', language),
+  importConfig: (fileData: any) => ipcRenderer.invoke('lsp-plugin:import', fileData),
+  exportConfig: (language: string) => ipcRenderer.invoke('lsp-plugin:export', language),
 });
 
 exposeAPIs();

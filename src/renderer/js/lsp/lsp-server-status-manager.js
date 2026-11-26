@@ -9,6 +9,7 @@ const LSP_SERVER_STATUS = {
 const LSPServerStatusManager = {
     _statusMap: new Map(),
     _callbacks: new Map(),
+    _capabilitiesMap: new Map(),
 
     getStatus(language) {
         if (this._statusMap.has(language)) {
@@ -84,10 +85,36 @@ const LSPServerStatusManager = {
         }
     },
 
+    async disablePlugin(language) {
+        await this.stopServer(language);
+        if (window.CodeNavigationManager) {
+            window.CodeNavigationManager.onLSPStatusChanged(language, LSP_SERVER_STATUS.STOPPED);
+        }
+    },
+
+    async enablePlugin(language) {
+        const success = await this.startServer(language);
+        if (!success && window.CodeNavigationManager) {
+            window.CodeNavigationManager.onLSPStatusChanged(language, LSP_SERVER_STATUS.ERROR);
+        }
+        return success;
+    },
+
     _init() {
         if (window.lspAPI && window.lspAPI.onStatusChanged) {
-            window.lspAPI.onStatusChanged((data) => {
+            window.lspAPI.onStatusChanged(async (data) => {
                 this._statusMap.set(data.language, data.status);
+                if (data.status === LSP_SERVER_STATUS.READY && window.lspAPI.getCapabilities) {
+                    try {
+                        const caps = await window.lspAPI.getCapabilities(data.language);
+                        if (caps) {
+                            this._capabilitiesMap.set(data.language, caps);
+                        }
+                    } catch (e) {}
+                }
+                if (data.status === LSP_SERVER_STATUS.STOPPED || data.status === LSP_SERVER_STATUS.ERROR || data.status === LSP_SERVER_STATUS.UNAVAILABLE) {
+                    this._capabilitiesMap.delete(data.language);
+                }
                 this._notifyCallbacks(data.language, data.status);
             });
         }
