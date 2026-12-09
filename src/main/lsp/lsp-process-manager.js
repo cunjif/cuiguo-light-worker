@@ -1,6 +1,8 @@
-import { spawn } from 'child_process';
+import { spawn, execFile } from 'child_process';
 import path from 'path';
 import os from 'os';
+import fs from 'fs';
+import { fileURLToPath } from 'url';
 
 const LSP_SERVER_STATUS = {
     STOPPED: 'stopped',
@@ -36,9 +38,20 @@ class LSPProcessManager {
         }
 
         try {
+            let workingDirectory = process.cwd();
+            if (rootUri) {
+                try {
+                    const resolvedRoot = fileURLToPath(rootUri);
+                    workingDirectory = (fs.existsSync(resolvedRoot) && fs.statSync(resolvedRoot).isDirectory())
+                        ? resolvedRoot
+                        : path.dirname(resolvedRoot);
+                } catch (e) {
+                    workingDirectory = process.cwd();
+                }
+            }
             const child = spawn(command, args || [], {
                 stdio: ['pipe', 'pipe', 'pipe'],
-                cwd: rootUri ? path.dirname(rootUri) : os.homedir(),
+                cwd: workingDirectory,
             });
 
             const serverInfo = {
@@ -48,7 +61,7 @@ class LSPProcessManager {
                 command,
                 args,
                 rootUri,
-                buffer: '',
+                buffer: Buffer.alloc(0),
                 capabilities: null,
             };
 
@@ -78,9 +91,19 @@ class LSPProcessManager {
     }
 
     async _initializeServer(language, rootUri) {
+        let workspaceName = '';
+        if (rootUri) {
+            try {
+                workspaceName = path.basename(fileURLToPath(rootUri));
+            } catch (e) {
+                workspaceName = path.basename(rootUri);
+            }
+        }
         const initParams = {
             processId: process.pid,
+            clientInfo: { name: 'chat-mcp', version: '1.0.0' },
             rootUri: rootUri || null,
+            workspaceFolders: rootUri ? [{ uri: rootUri, name: workspaceName }] : null,
             capabilities: {
                 textDocument: {
                     synchronization: {
@@ -157,29 +180,31 @@ class LSPProcessManager {
         const serverInfo = this.servers.get(language);
         if (!serverInfo) return;
 
-        serverInfo.buffer += data.toString();
+        serverInfo.buffer = Buffer.concat([serverInfo.buffer, data]);
 
         while (serverInfo.buffer.length > 0) {
             const headerEnd = serverInfo.buffer.indexOf('\r\n\r\n');
             if (headerEnd === -1) break;
 
-            const header = serverInfo.buffer.substring(0, headerEnd);
+            const header = serverInfo.buffer.slice(0, headerEnd).toString('utf8');
             const bodyStart = headerEnd + 4;
 
             let contentLength = 0;
-            const lines = header.split('\r\n');
-            for (const line of lines) {
+            for (const line of header.split('\r\n')) {
                 if (line.toLowerCase().startsWith('content-length:')) {
                     contentLength = parseInt(line.substring(15).trim(), 10);
                 }
             }
 
-            if (contentLength === 0) break;
+            if (!Number.isFinite(contentLength) || contentLength < 0) {
+                serverInfo.buffer = serverInfo.buffer.slice(bodyStart);
+                continue;
+            }
 
             if (serverInfo.buffer.length < bodyStart + contentLength) break;
 
-            const body = serverInfo.buffer.substring(bodyStart, bodyStart + contentLength);
-            serverInfo.buffer = serverInfo.buffer.substring(bodyStart + contentLength);
+            const body = serverInfo.buffer.slice(bodyStart, bodyStart + contentLength).toString('utf8');
+            serverInfo.buffer = serverInfo.buffer.slice(bodyStart + contentLength);
 
             try {
                 const message = JSON.parse(body);
@@ -202,11 +227,18 @@ class LSPProcessManager {
                 this.pendingRequests.delete(message.id);
             }
         } else if (message.id !== undefined && message.error !== undefined) {
+            console.error(`[LSP ${language}] Request failed`, {
+                requestId: message.id,
+                code: message.error.code,
+                message: message.error.message,
+            });
             const pending = this.pendingRequests.get(message.id);
             if (pending) {
                 pending.resolve({ requestId: message.id, result: null });
                 this.pendingRequests.delete(message.id);
             }
+        } else if (message.id !== undefined && message.method !== undefined) {
+            this._handleServerRequest(language, message);
         } else if (message.id === undefined && message.method !== undefined) {
             if (message.method === 'textDocument/publishDiagnostics') {
                 const params = message.params || {};
@@ -241,6 +273,55 @@ class LSPProcessManager {
                 console.log(`[LSP ${language}] Unhandled notification: ${message.method}`);
             }
         }
+    }
+
+    _handleServerRequest(language, message) {
+        const method = message.method;
+        let result = null;
+
+        if (method === 'workspace/configuration') {
+            const items = message.params && Array.isArray(message.params.items) ? message.params.items : [];
+            result = items.map(() => ({}));
+        } else if (method === 'client/registerCapability') {
+            const registrations = message.params && Array.isArray(message.params.registrations)
+                ? message.params.registrations
+                : [];
+            const serverInfo = this.servers.get(language);
+            if (serverInfo) {
+                if (!serverInfo.capabilities) serverInfo.capabilities = {};
+                for (const reg of registrations) {
+                    try {
+                        const regMethod = reg.method || '';
+                        if (regMethod.startsWith('textDocument/')) {
+                            const capField = regMethod.replace('textDocument/', '') + 'Provider';
+                            serverInfo.capabilities[capField] = reg.registerOptions || {};
+                        }
+                    } catch (e) {}
+                }
+                for (const callback of this.capabilityChangeCallbacks) {
+                    try { callback(language, serverInfo.capabilities); } catch (e) {}
+                }
+            }
+            result = null;
+        } else if (method === 'workspace/applyEdit') {
+            result = { applied: false };
+        }
+
+        this._sendResponse(language, message.id, result);
+    }
+
+    _sendResponse(language, id, result) {
+        const serverInfo = this.servers.get(language);
+        if (!serverInfo || !serverInfo.process || !serverInfo.process.stdin.writable) return;
+        const body = JSON.stringify({
+            jsonrpc: '2.0',
+            id,
+            result: result === undefined ? null : result,
+        });
+        const header = `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n`;
+        try {
+            serverInfo.process.stdin.write(header + body);
+        } catch (e) {}
     }
 
     _onProcessExit(language, code, signal) {
@@ -437,34 +518,41 @@ class LSPProcessManager {
         try {
             const platform = os.platform();
             if (platform === 'win32') {
-                const { execSync } = await import('child_process');
-                const output = execSync(`wmic process where processid=${pid} get workingsetsize`, { encoding: 'utf-8', timeout: 5000 });
-                const lines = output.trim().split('\n').filter(l => l.trim() && !l.toLowerCase().includes('workingsetsize'));
-                if (lines.length > 0) {
-                    return parseInt(lines[0].trim(), 10);
-                }
-                return null;
-            } else if (platform === 'linux') {
+                const output = await this._execFileAsync('powershell', [
+                    '-NoProfile',
+                    '-Command',
+                    `(Get-Process -Id ${pid}).WorkingSet64`,
+                ]);
+                const value = parseInt(output.trim(), 10);
+                return Number.isFinite(value) ? value : null;
+            }
+            if (platform === 'linux') {
                 const fs = await import('fs');
-                const status = fs.readFileSync(`/proc/${pid}/status`, 'utf-8');
+                const status = await fs.promises.readFile(`/proc/${pid}/status`, 'utf-8');
                 const vmRssMatch = status.match(/VmRSS:\s+(\d+)\s+kB/);
-                if (vmRssMatch) {
-                    return parseInt(vmRssMatch[1], 10) * 1024;
-                }
-                return null;
-            } else if (platform === 'darwin') {
-                const { execSync } = await import('child_process');
-                const output = execSync(`ps -p ${pid} -o rss=`, { encoding: 'utf-8', timeout: 5000 });
+                return vmRssMatch ? parseInt(vmRssMatch[1], 10) * 1024 : null;
+            }
+            if (platform === 'darwin') {
+                const output = await this._execFileAsync('ps', ['-p', String(pid), '-o', 'rss=']);
                 const rss = parseInt(output.trim(), 10);
-                if (!isNaN(rss)) {
-                    return rss * 1024;
-                }
-                return null;
+                return Number.isFinite(rss) ? rss * 1024 : null;
             }
             return null;
         } catch (e) {
             return null;
         }
+    }
+
+    _execFileAsync(file, args) {
+        return new Promise((resolve, reject) => {
+            execFile(file, args, { timeout: 5000, windowsHide: true }, (error, stdout) => {
+                if (error) {
+                    reject(error);
+                    return;
+                }
+                resolve(stdout || '');
+            });
+        });
     }
 
     stopAllServers() {

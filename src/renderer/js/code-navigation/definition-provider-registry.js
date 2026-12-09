@@ -1,15 +1,18 @@
 const DefinitionProviderRegistry = {
-    register(editor, language, filePath, level) {
+    register(language) {
         try {
             const provider = {
                 provideDefinition: async (model, position) => {
+                    const level = window.NavigationLevelResolver
+                        ? window.NavigationLevelResolver.resolveEffective(language)
+                        : 'highlight_hover';
                     try {
                         if (level === window.LSP_ENHANCED) {
                             const lspResult = await DefinitionProviderRegistry._provideLSPDefinition(model, position, language);
                             if (lspResult) return lspResult;
                         }
 
-                        const worker = await DefinitionProviderRegistry._getWorker(language);
+                        const worker = await DefinitionProviderRegistry._getWorker(language, model.uri);
                         if (worker) {
                             const defs = await worker.getDefinitionAtPosition(
                                 model.uri.toString(),
@@ -17,16 +20,20 @@ const DefinitionProviderRegistry = {
                             );
                             if (defs && defs.length > 0) {
                                 const def = defs[0];
-                                const targetUri = monaco.Uri.parse(def.uri);
-                                return {
-                                    uri: targetUri,
-                                    range: {
-                                        startLineNumber: def.startLine,
-                                        startColumn: def.startOffset,
-                                        endLineNumber: def.endLine,
-                                        endColumn: def.endOffset,
-                                    },
-                                };
+                                const targetUri = window.FileUriUtils
+                                    ? window.FileUriUtils.toUri(def.fileName || def.uri)
+                                    : monaco.Uri.parse(def.fileName || def.uri);
+                                if (targetUri) {
+                                    return {
+                                        uri: targetUri,
+                                        range: {
+                                            startLineNumber: def.startLine || 1,
+                                            startColumn: def.startColumn || 1,
+                                            endLineNumber: def.endLine || 1,
+                                            endColumn: def.endColumn || 1,
+                                        },
+                                    };
+                                }
                             }
                         }
 
@@ -37,8 +44,7 @@ const DefinitionProviderRegistry = {
                 },
             };
 
-            const disposable = monaco.languages.registerDefinitionProvider(language, provider);
-            return disposable;
+            return monaco.languages.registerDefinitionProvider(language, provider);
         } catch (e) {
             return null;
         }
@@ -173,6 +179,22 @@ const DefinitionProviderRegistry = {
         ];
     },
 
+    _normalizeLocations(locations) {
+        const normalized = [];
+        for (const item of locations || []) {
+            if (!item) continue;
+            if (item.targetUri && (item.targetRange || item.targetSelectionRange)) {
+                normalized.push({
+                    uri: item.targetUri,
+                    range: item.targetSelectionRange || item.targetRange,
+                });
+            } else if (item.uri && item.range) {
+                normalized.push({ uri: item.uri, range: item.range });
+            }
+        }
+        return normalized;
+    },
+
     async _provideLSPDefinition(model, position, language) {
         try {
             if (!window.LSPBridge.isLanguageServerReady(language)) return null;
@@ -192,11 +214,16 @@ const DefinitionProviderRegistry = {
 
             if (!result) return null;
 
-            const defs = Array.isArray(result) ? result : [result];
-            if (defs.length === 0) return null;
+            const locations = DefinitionProviderRegistry._normalizeLocations(
+                Array.isArray(result) ? result : [result]
+            );
+            if (locations.length === 0) return null;
 
-            const def = defs[0];
-            const targetUri = monaco.Uri.parse(def.uri);
+            const def = locations[0];
+            const targetUri = window.FileUriUtils
+                ? window.FileUriUtils.toUri(def.uri)
+                : monaco.Uri.parse(def.uri);
+            if (!targetUri || !def.range) return null;
 
             return {
                 uri: targetUri,
@@ -212,15 +239,15 @@ const DefinitionProviderRegistry = {
         }
     },
 
-    async _getWorker(language) {
+    async _getWorker(language, modelUri) {
         try {
             if (language === 'typescript') {
                 const workerFn = await monaco.languages.typescript.getTypeScriptWorker();
-                return await workerFn();
+                return await workerFn(modelUri);
             }
             if (language === 'javascript') {
                 const workerFn = await monaco.languages.typescript.getJavaScriptWorker();
-                return await workerFn();
+                return await workerFn(modelUri);
             }
         } catch (e) {
         }

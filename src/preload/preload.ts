@@ -404,6 +404,14 @@ contextBridge.exposeInMainWorld('workspaceAPI', {
   previewFile: (filePath: string) => ipcRenderer.invoke('workspace:preview-file', filePath),
   rebuildFilesystem: (rootPath: string) => ipcRenderer.invoke('workspace:rebuild-filesystem', rootPath),
   awaitDrain: () => ipcRenderer.invoke('workspace:await-drain'),
+  watchStart: (root: string) => ipcRenderer.invoke('workspace:watch-start', root),
+  watchStop: () => ipcRenderer.invoke('workspace:watch-stop'),
+  libraryScan: (root: string) => ipcRenderer.invoke('workspace:library-scan', root),
+  onFileChanged: (callback: (data: any) => void) => {
+    const listener = (_event: any, data: any) => callback(data);
+    ipcRenderer.on('workspace:file-changed', listener);
+    return () => ipcRenderer.removeListener('workspace:file-changed', listener);
+  },
   git: {
     check: (dir: string) => ipcRenderer.invoke('workspace:git-check', dir),
     status: (dir: string) => ipcRenderer.invoke('workspace:git-status', dir),
@@ -495,6 +503,7 @@ contextBridge.exposeInMainWorld('lspAPI', {
     ipcRenderer.invoke('lsp:cancelRequest', language, requestId),
   getCapabilities: (language: string) =>
     ipcRenderer.invoke('lsp:capabilities', language),
+  detect: () => ipcRenderer.invoke('lsp:detect'),
 });
 
 contextBridge.exposeInMainWorld('lspConfigAPI', {

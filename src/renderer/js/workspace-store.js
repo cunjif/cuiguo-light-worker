@@ -18,6 +18,8 @@ const useWorkspaceStore = defineStore("workspaceStore", {
         switching: false,
         /** @type {boolean} 是否已初始化 */
         initialized: false,
+        /** @type {Object<string, string[]>} 各工作目录的目录树展开状态（按 workspace id） */
+        openedPathsByWorkspace: {},
     }),
 
     getters: {
@@ -37,6 +39,10 @@ const useWorkspaceStore = defineStore("workspaceStore", {
         hasWorkspaces(state) {
             return state.workspaces.length > 0;
         },
+        /** 当前激活工作目录的目录树展开状态 */
+        currentOpenedPaths(state) {
+            return state.openedPathsByWorkspace[state.activeId] || [];
+        },
     },
 
     actions: {
@@ -46,6 +52,7 @@ const useWorkspaceStore = defineStore("workspaceStore", {
         async load() {
             this.loading = true;
             try {
+                this.loadPersistedOpenedPaths();
                 await window.workspaceAPI.validateOnStartup();
                 this.workspaces = await window.workspaceAPI.list();
 
@@ -62,6 +69,34 @@ const useWorkspaceStore = defineStore("workspaceStore", {
                 console.error('Failed to load workspaces:', err);
             } finally {
                 this.loading = false;
+            }
+        },
+
+        /**
+         * 从 localStorage 恢复各工作目录的目录树展开状态
+         */
+        loadPersistedOpenedPaths() {
+            try {
+                const raw = localStorage.getItem('workspace_opened_paths');
+                if (raw) {
+                    this.openedPathsByWorkspace = JSON.parse(raw) || {};
+                }
+            } catch (err) {
+                console.error('Failed to load persisted opened paths:', err);
+            }
+        },
+
+        /**
+         * 更新当前激活工作目录的目录树展开状态并持久化
+         * @param {string[]} paths - 当前展开的目录路径列表
+         */
+        setOpenedPaths(paths) {
+            if (!this.activeId) return;
+            this.openedPathsByWorkspace[this.activeId] = [...paths];
+            try {
+                localStorage.setItem('workspace_opened_paths', JSON.stringify(this.openedPathsByWorkspace));
+            } catch (err) {
+                console.error('Failed to persist opened paths:', err);
             }
         },
 

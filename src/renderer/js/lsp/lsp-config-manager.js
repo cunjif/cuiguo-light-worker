@@ -24,6 +24,7 @@ const DEFAULT_LSP_CONFIG = {
 
 const LSPConfigManager = {
     _config: null,
+    _availability: {},
     _callbacks: new Set(),
 
     getConfig(language) {
@@ -39,23 +40,55 @@ const LSPConfigManager = {
         return JSON.parse(JSON.stringify(DEFAULT_LSP_CONFIG));
     },
 
+    getAvailability(language) {
+        return this._availability ? (this._availability[language] || null) : null;
+    },
+
+    async _refreshAvailability() {
+        try {
+            if (!window.lspAPI || !window.lspAPI.detect) return;
+            const result = await window.lspAPI.detect();
+            this._availability = result || {};
+        } catch (e) {}
+    },
+
+    _resolveWorkspaceRootUri() {
+        try {
+            const wsStore = useWorkspaceStore();
+            const workspacePath = wsStore.activeWorkspace && wsStore.activeWorkspace.path;
+            if (!workspacePath) return '';
+            return window.FileUriUtils ? window.FileUriUtils.toUri(workspacePath).toString() : workspacePath;
+        } catch (e) {
+            return '';
+        }
+    },
+
     async loadConfig() {
         try {
             if (!window.lspConfigAPI) {
                 this._config = JSON.parse(JSON.stringify(DEFAULT_LSP_CONFIG));
+                this._refreshAvailability();
                 return this._config;
             }
             const saved = await window.lspConfigAPI.load();
-            if (saved) {
-                this._config = saved;
-            } else {
-                this._config = JSON.parse(JSON.stringify(DEFAULT_LSP_CONFIG));
-            }
-            return this._config;
+            this._config = this._mergeWithDefaults(saved);
         } catch (e) {
             this._config = JSON.parse(JSON.stringify(DEFAULT_LSP_CONFIG));
-            return this._config;
         }
+        this._refreshAvailability();
+        return this._config;
+    },
+
+    _mergeWithDefaults(saved) {
+        const merged = JSON.parse(JSON.stringify(DEFAULT_LSP_CONFIG));
+        if (saved && typeof saved === 'object') {
+            for (const language of Object.keys(saved)) {
+                const savedConfig = saved[language];
+                if (!savedConfig || typeof savedConfig !== 'object') continue;
+                merged[language] = Object.assign(merged[language] || {}, savedConfig);
+            }
+        }
+        return merged;
     },
 
     validateConfig(config) {
@@ -90,10 +123,15 @@ const LSPConfigManager = {
             if (!window.lspConfigAPI) {
                 return { success: false, error: 'lspConfigAPI not available' };
             }
+            await this._refreshAvailability();
             for (const language of Object.keys(config)) {
                 const langConfig = config[language];
                 if (!langConfig) continue;
                 if (langConfig.enabled) {
+                    if (!langConfig.rootUri) {
+                        const workspaceRootUri = this._resolveWorkspaceRootUri();
+                        if (workspaceRootUri) langConfig.rootUri = workspaceRootUri;
+                    }
                     const validation = this.validateConfig(langConfig);
                     if (!validation.valid) {
                         return { success: false, error: `${language}: ${validation.errors.join('; ')}` };
@@ -101,6 +139,12 @@ const LSPConfigManager = {
                     const pathCheck = this.validatePath(langConfig.command);
                     if (!pathCheck.valid) {
                         return { success: false, error: `${language}: ${pathCheck.error}` };
+                    }
+                    const availability = this.getAvailability(language);
+                    const command = langConfig.command || '';
+                    const isSimpleName = command && !command.includes('/') && !command.includes('\\');
+                    if (availability && isSimpleName && !availability.available) {
+                        console.warn(`[LSPConfig] 未在 PATH 找到命令 ${command}（${language}），仍允许保存，启动可能失败`);
                     }
                 }
             }

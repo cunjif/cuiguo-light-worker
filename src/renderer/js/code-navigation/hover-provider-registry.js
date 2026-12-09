@@ -1,16 +1,14 @@
 const HoverProviderRegistry = {
-    _lastHoverRequestIds: new Map(),
-    _hoverGeneration: 0,
+    _hoverRequests: new Map(),
+    _requestGeneration: 0,
 
-    register(editor, language, filePath, level) {
-        if (level === 'highlight') return null;
-
-        console.log('[Hover] Registering provider', { language, level, filePath });
-
+    register(language) {
         try {
             const provider = {
                 provideHover: async (model, position) => {
-                    console.log('[Hover] provideHover called', { language, level, line: position.lineNumber, col: position.column });
+                    const level = window.NavigationLevelResolver
+                        ? window.NavigationLevelResolver.resolveEffective(language)
+                        : 'highlight_hover';
                     try {
                         if (level === window.LSP_ENHANCED) {
                             const lspResult = await HoverProviderRegistry._provideLSPHover(model, position, language);
@@ -24,29 +22,12 @@ const HoverProviderRegistry = {
                         }
                         return await HoverProviderRegistry._provideBasicHover(model, position, language);
                     } catch (e) {
-                        console.error('[Hover] provideHover error', { language, error: e });
                         return null;
                     }
                 },
             };
 
-            const disposable = monaco.languages.registerHoverProvider(language, provider);
-            console.log('[Hover] Provider registered', { language, level, hasDisposable: !!disposable });
-
-            if (language === 'typescript' || language === 'javascript') {
-                try {
-                    const tsDefaults = monaco.languages.typescript.typescriptDefaults;
-                    const jsDefaults = monaco.languages.typescript.javascriptDefaults;
-                    console.log('[Hover] Monaco TS/JS defaults check', {
-                        tsModeConfig: tsDefaults?.modeConfiguration,
-                        jsModeConfig: jsDefaults?.modeConfiguration,
-                    });
-                } catch (e) {
-                    console.warn('[Hover] Could not check Monaco TS defaults', e);
-                }
-            }
-
-            return disposable;
+            return monaco.languages.registerHoverProvider(language, provider);
         } catch (e) {
             return null;
         }
@@ -57,7 +38,7 @@ const HoverProviderRegistry = {
             return null;
         }
         if (typeof contents === 'string') {
-            return [{ value: contents, isTrusted: true }];
+            return [{ value: contents, isTrusted: false }];
         }
         if (Array.isArray(contents)) {
             const result = [];
@@ -66,31 +47,23 @@ const HoverProviderRegistry = {
                     continue;
                 }
                 if (typeof item === 'string') {
-                    result.push({ value: item, isTrusted: true });
+                    result.push({ value: item, isTrusted: false });
                 } else if (item && typeof item === 'object' && item.value != null) {
                     if (item.language != null) {
-                        result.push({ value: '```' + item.language + '\n' + item.value + '\n```', isTrusted: true });
-                    } else if (item.kind === 'plaintext') {
-                        result.push({ value: item.value, isTrusted: false });
+                        result.push({ value: '```' + item.language + '\n' + item.value + '\n```', isTrusted: false });
                     } else {
-                        result.push({ value: item.value, isTrusted: true });
+                        result.push({ value: item.value, isTrusted: false });
                     }
-                } else {
-                    console.warn('[Hover] Unknown contents item format', { type: typeof item });
                 }
             }
             return result.length > 0 ? result : null;
         }
         if (contents && typeof contents === 'object' && contents.value != null) {
             if (contents.language != null) {
-                return [{ value: '```' + contents.language + '\n' + contents.value + '\n```', isTrusted: true }];
+                return [{ value: '```' + contents.language + '\n' + contents.value + '\n```', isTrusted: false }];
             }
-            if (contents.kind === 'plaintext') {
-                return [{ value: contents.value, isTrusted: false }];
-            }
-            return [{ value: contents.value, isTrusted: true }];
+            return [{ value: contents.value, isTrusted: false }];
         }
-        console.warn('[Hover] Unparseable contents', { type: typeof contents });
         return null;
     },
 
@@ -98,21 +71,15 @@ const HoverProviderRegistry = {
         try {
             if (!window.LSPBridge.isLanguageServerReady(language)) return null;
 
-            const lastRequestId = this._lastHoverRequestIds.get(language);
-            if (lastRequestId != null && lastRequestId !== -1 && window.LSPBridge.cancelRequest) {
-                console.log('[Hover] Cancelling previous request', { language, requestId: lastRequestId });
-                window.LSPBridge.cancelRequest(language, lastRequestId);
-            }
+            const modelKey = model.uri.toString();
+            const generation = ++this._requestGeneration;
+            this._hoverRequests.set(modelKey, { generation });
 
-            const generation = ++this._hoverGeneration;
-
-            console.log('[Hover] LSP request sent', { language, position: { line: position.lineNumber, col: position.column } });
-
-            const { requestId, result } = await window.LSPBridge.sendRequest(
+            const { result } = await window.LSPBridge.sendRequest(
                 language,
                 'textDocument/hover',
                 {
-                    textDocument: { uri: model.uri.toString() },
+                    textDocument: { uri: modelKey },
                     position: {
                         line: position.lineNumber - 1,
                         character: position.column - 1,
@@ -121,23 +88,18 @@ const HoverProviderRegistry = {
                 2000
             );
 
-            if (this._hoverGeneration !== generation) {
-                this._lastHoverRequestIds.set(language, requestId);
+            const current = this._hoverRequests.get(modelKey);
+            if (!current || current.generation !== generation) {
                 return null;
             }
-
-            this._lastHoverRequestIds.delete(language);
+            this._hoverRequests.delete(modelKey);
 
             if (!result || !result.contents) {
-                console.warn('[Hover] LSP null, falling back', { language });
                 return null;
             }
-
-            console.log('[Hover] LSP response received', { language, contentsType: typeof result.contents });
 
             const contents = HoverProviderRegistry._parseHoverContents(result.contents);
             if (!contents) {
-                console.warn('[Hover] Unparseable contents from LSP', { language, type: typeof result.contents });
                 return null;
             }
 
@@ -173,17 +135,6 @@ const HoverProviderRegistry = {
                     model.uri.toString(),
                     model.getOffsetAt(position)
                 );
-                if (info) {
-                    console.log('[Hover] QuickInfo received', {
-                        language,
-                        hasDisplayParts: !!info.displayParts,
-                        displayPartsLen: info.displayParts?.length,
-                        hasDocumentation: !!info.documentation,
-                        documentationLen: info.documentation?.length,
-                        documentationRaw: info.documentation,
-                        tags: info.tags?.length,
-                    });
-                }
                 if (info && info.displayParts) {
                     const signature = info.displayParts.map(p => p.text).join('');
                     hoverContents.push({ value: '```' + language + '\n' + signature + '\n```', isTrusted: true });
@@ -205,13 +156,9 @@ const HoverProviderRegistry = {
                         }
                     }
                 }
-                console.log('[Hover] Full hover (TypeScript Worker)', {
-                    language,
-                    hoverContentsLen: hoverContents.length,
-                });
             }
         } catch (e) {
-            console.error('[Hover] Full hover error', { language, error: e });
+            return null;
         }
 
         if (hoverContents.length === 0) {
@@ -229,13 +176,12 @@ const HoverProviderRegistry = {
         };
     },
 
-
     async _provideBasicHover(model, position, language) {
+        if (window.HoverFallbackParser) {
+            return window.HoverFallbackParser.parse(model, position, language);
+        }
         const word = model.getWordAtPosition(position);
         if (!word) return null;
-
-        console.warn('[Hover] Basic hover fallback', { language, word: word.word });
-
         return {
             contents: [
                 { value: '**' + word.word + '** — `' + language + '` line ' + position.lineNumber },
@@ -252,23 +198,14 @@ const HoverProviderRegistry = {
     async _getWorker(language, modelUri) {
         try {
             if (language === 'typescript') {
-                console.log('[Hover] Getting TypeScript worker', { language, modelUri: modelUri?.toString() });
                 const workerFn = await monaco.languages.typescript.getTypeScriptWorker();
-                console.log('[Hover] Worker function obtained', { language });
-                const worker = await workerFn(modelUri);
-                console.log('[Hover] Worker instance created', { language, hasWorker: !!worker });
-                return worker;
+                return await workerFn(modelUri);
             }
             if (language === 'javascript') {
-                console.log('[Hover] Getting JavaScript worker', { language, modelUri: modelUri?.toString() });
                 const workerFn = await monaco.languages.typescript.getJavaScriptWorker();
-                console.log('[Hover] Worker function obtained', { language });
-                const worker = await workerFn(modelUri);
-                console.log('[Hover] Worker instance created', { language, hasWorker: !!worker });
-                return worker;
+                return await workerFn(modelUri);
             }
         } catch (e) {
-            console.error('[Hover] Worker error', { language, error: e, errorMsg: e?.message, errorStack: e?.stack });
         }
         return null;
     },

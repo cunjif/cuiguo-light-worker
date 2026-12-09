@@ -19,6 +19,10 @@ import { validatePath as validateWorkspacePath, getDefaultPath } from './workspa
 import * as fileService from './workspaces/file-service.js';
 import * as gitService from './workspaces/git-service.js';
 import * as fileOpsService from './workspaces/file-ops-service.js';
+// @ts-ignore
+import * as fileWatcherService from './workspaces/file-watcher-service.js';
+// @ts-ignore
+import * as workspaceLibraryScanner from './workspaces/workspace-library-scanner.js';
 import * as memoryStore from './self-evolution/memory-store.js';
 import { convertDocumentToMarkdown } from './document-converter.js';
 import { initializeMcpServers, getMcpServersDir, BUILTIN_SERVERS } from './mcp-manager.js';
@@ -28,6 +32,8 @@ import { LSPProcessManager, LSP_SERVER_STATUS } from './lsp/lsp-process-manager.
 import { LSPConfigPersistence } from './lsp/lsp-config-persistence.js';
 // @ts-ignore
 import { LSPPluginPackManager } from './lsp/lsp-plugin-pack-manager.js';
+// @ts-ignore
+import { detect as detectLspServers } from './lsp/lsp-detector.js';
 
 import path from 'path';
 import os from 'os';
@@ -1105,6 +1111,24 @@ app.whenReady().then(async () => {
     return { success: true };
   });
 
+  ipcMain.handle('workspace:watch-start', (event, rootPath: string) => {
+    return fileWatcherService.startWatching(rootPath, (uri: string, type: number) => {
+      BrowserWindow.getAllWindows().forEach(w => w.webContents.send('workspace:file-changed', { uri, type }));
+    });
+  });
+
+  ipcMain.handle('workspace:watch-stop', () => {
+    return fileWatcherService.stopWatching();
+  });
+
+  ipcMain.handle('workspace:library-scan', async (_event, root: string) => {
+    try {
+      return await workspaceLibraryScanner.scan(root);
+    } catch (e) {
+      return { tsconfig: null, packageJson: null, files: [], skipped: 0, bytes: 0 };
+    }
+  });
+
   // Git service IPC handlers
   ipcMain.handle('workspace:git-check', async (event, dir: string) => {
     try {
@@ -1350,6 +1374,14 @@ app.whenReady().then(async () => {
 
   ipcMain.handle('lsp:capabilities', (_event, language: string) => {
     return lspProcessManager.getCapabilities(language);
+  });
+
+  ipcMain.handle('lsp:detect', async () => {
+    try {
+      return await detectLspServers();
+    } catch (e) {
+      return {};
+    }
   });
 
   ipcMain.handle('lsp-config:save', (_event, config: any) => {

@@ -568,7 +568,10 @@ const WorkspaceExplorer = defineComponent({
         const snackbarStore = useSnackbarStore();
         const { t: i18nT } = useI18n({ useScope: 'global' });
         const treeItems = ref([]);
-        const openedPaths = ref([]);
+        const openedPaths = computed({
+            get: () => workspaceStore.currentOpenedPaths,
+            set: (val) => workspaceStore.setOpenedPaths(val || []),
+        });
         const activePath = ref(null);
         const treeFocused = ref(false);
         const treeContainerRef = ref(null);
@@ -1268,9 +1271,21 @@ const WorkspaceExplorer = defineComponent({
             await loadRoot();
         }
 
-        watch(activeWorkspace, () => {
+        watch(activeWorkspace, async () => {
             clipboardStore.clear();
-            loadRoot();
+            await loadRoot();
+            const saved = [...workspaceStore.currentOpenedPaths];
+            if (saved.length > 0) {
+                const valid = [];
+                for (const p of saved) {
+                    const node = findInTree(treeItems.value, p);
+                    if (node && node.isDir) {
+                        valid.push(p);
+                        await loadChildren(node);
+                    }
+                }
+                openedPaths.value = valid;
+            }
         }, { immediate: true });
 
         return {
@@ -1631,6 +1646,9 @@ const FileEditor = defineComponent({
             if (editor && window.LSPDocumentSyncManager) {
                 try { window.LSPDocumentSyncManager.onModelDisposed(editor.getModel()); } catch (e) {}
             }
+            if (currentLoadedPath && window.CodeNavigationManager) {
+                try { window.CodeNavigationManager.unregisterEditor(currentLoadedPath); } catch (e) {}
+            }
             editorDisposables.forEach(d => { try { d.dispose(); } catch (e) {} });
             editorDisposables = [];
             if (editor) {
@@ -1812,9 +1830,23 @@ const FileEditor = defineComponent({
                 if (editorContainer.value && window.require) {
                     window.require(['vs/editor/editor.main'], () => {
                         if (!editorContainer.value || currentLoadedPath !== path) return;
+                        const lang = getLanguage(path);
+                        const fileUri = window.FileUriUtils ? window.FileUriUtils.toUri(path) : null;
+                        let model = null;
+                        if (fileUri) {
+                            model = monaco.editor.getModel(fileUri);
+                            if (model) {
+                                if (model.getLanguageId() !== lang) {
+                                    monaco.editor.setModelLanguage(model, lang);
+                                }
+                            } else {
+                                model = monaco.editor.createModel(result.content, lang, fileUri);
+                            }
+                        }
                         editor = monaco.editor.create(editorContainer.value, {
-                            value: result.content,
-                            language: getLanguage(path),
+                            model: model || undefined,
+                            value: model ? undefined : result.content,
+                            language: model ? undefined : lang,
                             theme: 'vs',
                             automaticLayout: true,
                             fontSize: editorTabStore.fontSize,
@@ -1830,9 +1862,9 @@ const FileEditor = defineComponent({
                         editorTabStore.registerEditorInstance(path, editor);
                         editorTabStore.registerContentProvider(path, () => editor ? editor.getValue() : '');
                         editorTabStore.registerViewStateProvider(path, () => editor ? editor.saveViewState() : null);
-                        const lang = getLanguage(path);
-                        const navDisposables = window.CodeNavigationManager.registerNavigation(editor, lang, path);
-                        editorDisposables.push(...navDisposables);
+                        if (window.CodeNavigationManager) {
+                            window.CodeNavigationManager.registerNavigation(editor, lang, path);
+                        }
                         if (window.LSPDocumentSyncManager) {
                             window.LSPDocumentSyncManager.onModelCreated(editor.getModel(), lang);
                         }

@@ -4,29 +4,43 @@ const LSPFileWatcherManager = {
     _watchers: new Map(),
     _debounceTimers: new Map(),
     _pendingChanges: new Map(),
+    _unsubscribe: null,
 
-    startWatching(workspacePath) {
+    async startWatching(workspacePath) {
         try {
             this.stopWatching();
             if (!workspacePath) return;
-            const watcher = {
-                workspacePath,
-                active: true,
-            };
-            this._watchers.set(workspacePath, watcher);
+            this._watchers.set(workspacePath, { workspacePath, active: true });
+
+            if (window.workspaceAPI && window.workspaceAPI.watchStart) {
+                await window.workspaceAPI.watchStart(workspacePath);
+            }
+
+            if (!this._unsubscribe && window.workspaceAPI && window.workspaceAPI.onFileChanged) {
+                this._unsubscribe = window.workspaceAPI.onFileChanged((data) => {
+                    if (!data || !data.uri) return;
+                    this.notifyFileChange(data.uri, data.type || 2);
+                });
+            }
         } catch (e) {}
     },
 
     stopWatching() {
-        for (const [path, watcher] of this._watchers) {
+        for (const [, watcher] of this._watchers) {
             watcher.active = false;
         }
         this._watchers.clear();
-        for (const [key, timer] of this._debounceTimers) {
+        for (const [, timer] of this._debounceTimers) {
             clearTimeout(timer);
         }
         this._debounceTimers.clear();
         this._pendingChanges.clear();
+
+        try {
+            if (window.workspaceAPI && window.workspaceAPI.watchStop) {
+                window.workspaceAPI.watchStop();
+            }
+        } catch (e) {}
     },
 
     notifyFileChange(uri, changeType) {
@@ -73,8 +87,6 @@ const LSPFileWatcherManager = {
 
     _getLanguageForUri(uri) {
         try {
-            const ext = uri.split('.').pop()?.toLowerCase();
-            if (!ext) return null;
             if (window.getLanguageByExtension) {
                 return window.getLanguageByExtension(uri);
             }

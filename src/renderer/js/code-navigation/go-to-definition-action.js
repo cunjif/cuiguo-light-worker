@@ -19,12 +19,12 @@ const GoToDefinitionAction = {
                         if (level === window.LSP_ENHANCED) {
                             const lspDef = await GoToDefinitionAction._getLSPDefinition(model, position, language);
                             if (lspDef) {
-                                GoToDefinitionAction._navigateToDefinition(ed, lspDef, model);
+                                await GoToDefinitionAction._navigateToDefinition(ed, lspDef, model);
                                 return;
                             }
                         }
 
-                        const worker = await GoToDefinitionAction._getWorker(language);
+                        const worker = await GoToDefinitionAction._getWorker(language, model.uri);
                         if (worker) {
                             const defs = await worker.getDefinitionAtPosition(
                                 model.uri.toString(),
@@ -32,13 +32,17 @@ const GoToDefinitionAction = {
                             );
                             if (defs && defs.length > 0) {
                                 const def = defs[0];
-                                const targetUri = monaco.Uri.parse(def.uri);
+                                const targetUri = window.FileUriUtils
+                                    ? window.FileUriUtils.toUri(def.fileName || def.uri)
+                                    : monaco.Uri.parse(def.fileName || def.uri);
+                                if (!targetUri) return;
                                 if (targetUri.toString() === model.uri.toString()) {
-                                    ed.revealLineInCenter(def.startLine);
-                                    ed.setPosition({ lineNumber: def.startLine, column: def.startOffset });
+                                    const line = def.startLine || 1;
+                                    ed.revealLineInCenter(line);
+                                    ed.setPosition({ lineNumber: line, column: def.startColumn || 1 });
                                     ed.focus();
                                 } else {
-                                    GoToDefinitionAction._openExternalDefinition(targetUri, def.startLine, def.startOffset);
+                                    await GoToDefinitionAction._openExternalDefinition(targetUri, def.startLine || 1, def.startColumn || 1);
                                 }
                                 return;
                             }
@@ -84,11 +88,20 @@ const GoToDefinitionAction = {
                 1000
             );
             if (!result) return null;
-            const defs = Array.isArray(result) ? result : [result];
-            if (defs.length === 0) return null;
-            const def = defs[0];
+
+            const rawLocations = Array.isArray(result) ? result : [result];
+            const locations = (window.DefinitionProviderRegistry && window.DefinitionProviderRegistry._normalizeLocations)
+                ? window.DefinitionProviderRegistry._normalizeLocations(rawLocations)
+                : rawLocations;
+            if (!locations.length) return null;
+
+            const def = locations[0];
+            if (!def.range) return null;
+            const targetUri = window.FileUriUtils ? window.FileUriUtils.toUri(def.uri) : monaco.Uri.parse(def.uri);
+            if (!targetUri) return null;
+
             return {
-                uri: monaco.Uri.parse(def.uri),
+                uri: targetUri,
                 range: {
                     startLineNumber: def.range.start.line + 1,
                     startColumn: def.range.start.character + 1,
@@ -101,7 +114,7 @@ const GoToDefinitionAction = {
         }
     },
 
-    _navigateToDefinition(editor, def, currentModel) {
+    async _navigateToDefinition(editor, def, currentModel) {
         if (def.uri.toString() === currentModel.uri.toString()) {
             editor.revealLineInCenter(def.range.startLineNumber);
             editor.setPosition({
@@ -110,7 +123,7 @@ const GoToDefinitionAction = {
             });
             editor.focus();
         } else {
-            GoToDefinitionAction._openExternalDefinition(
+            await GoToDefinitionAction._openExternalDefinition(
                 def.uri,
                 def.range.startLineNumber,
                 def.range.startColumn
@@ -119,6 +132,11 @@ const GoToDefinitionAction = {
     },
 
     _findLocalDefinition(model, position, language) {
+        if (window.StaticSymbolParser && window.StaticSymbolParser.findDefinition) {
+            const found = window.StaticSymbolParser.findDefinition(model, position, language);
+            if (found) return found;
+        }
+
         const word = model.getWordAtPosition(position);
         if (!word) return null;
 
@@ -182,7 +200,16 @@ const GoToDefinitionAction = {
     },
 
     async _openExternalDefinition(targetUri, startLine, startColumn) {
-        const filePath = targetUri.fsPath || targetUri.path;
+        const filePath = window.FileUriUtils
+            ? window.FileUriUtils.toFsPath(targetUri)
+            : (targetUri.fsPath || targetUri.path);
+        if (!filePath) return;
+
+        if (window.editorTabStore && window.editorTabStore.openTabForNavigation) {
+            await window.editorTabStore.openTabForNavigation(filePath, startLine, startColumn);
+            return;
+        }
+
         if (window.editorTabStore && window.editorTabStore.openTab) {
             window.editorTabStore.openTab(filePath);
             setTimeout(() => {
@@ -201,15 +228,15 @@ const GoToDefinitionAction = {
         }
     },
 
-    async _getWorker(language) {
+    async _getWorker(language, modelUri) {
         try {
             if (language === 'typescript') {
                 const workerFn = await monaco.languages.typescript.getTypeScriptWorker();
-                return await workerFn();
+                return await workerFn(modelUri);
             }
             if (language === 'javascript') {
                 const workerFn = await monaco.languages.typescript.getJavaScriptWorker();
-                return await workerFn();
+                return await workerFn(modelUri);
             }
         } catch (e) {
         }

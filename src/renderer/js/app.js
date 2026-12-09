@@ -1849,6 +1849,9 @@ const app = createApp({
 
             if (window.LSPConfigManager) {
                 await window.LSPConfigManager.loadConfig();
+                try {
+                    settingStore.lspConfigData = window.LSPConfigManager.getAllConfig();
+                } catch (e) {}
             }
             if (window.LSPServerStatusManager) {
                 window.LSPServerStatusManager._init();
@@ -1874,6 +1877,12 @@ const app = createApp({
             });
 
             await workspaceStore.load();
+            if (window.LSPFileWatcherManager && workspaceStore.activeWorkspace && workspaceStore.activeWorkspace.path) {
+                window.LSPFileWatcherManager.startWatching(workspaceStore.activeWorkspace.path);
+            }
+            if (window.TsLibraryLoader && workspaceStore.activeWorkspace && workspaceStore.activeWorkspace.path) {
+                window.TsLibraryLoader.loadForWorkspace(workspaceStore.activeWorkspace.path);
+            }
             if (!workspaceStore.hasWorkspaces) {
                 showInitWorkspaceDialog.value = true;
             }
@@ -1925,6 +1934,19 @@ const app = createApp({
         watch(
             () => settingStore.activePanel,
             () => { reinitLottie(); onPanelSwitch(); }
+        );
+
+        watch(
+            () => workspaceStore.activeWorkspace?.path,
+            (newPath, oldPath) => {
+                if (window.LSPFileWatcherManager && newPath) {
+                    window.LSPFileWatcherManager.startWatching(newPath);
+                }
+                if (window.TsLibraryLoader) {
+                    if (oldPath) window.TsLibraryLoader.invalidate(oldPath);
+                    if (newPath) window.TsLibraryLoader.loadForWorkspace(newPath);
+                }
+            }
         );
 
         onUpdated(() => {

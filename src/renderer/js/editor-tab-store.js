@@ -139,7 +139,53 @@ const useEditorTabStore = defineStore("editorTabStore", {
             });
             this.activePath = path;
             console.log('[EditorTab] openTab new:', path, 'viewMode=', viewMode);
+            if (window.LSPIdleAutoStopManager && window.getLanguageByExtension) {
+                try {
+                    const lang = window.getLanguageByExtension(path);
+                    if (lang) window.LSPIdleAutoStopManager.onFileOpened(lang, path);
+                } catch (e) {}
+            }
             return { success: true };
+        },
+
+        async openTabForNavigation(path, line, column) {
+            if (!path) return { success: false, reason: 'readError' };
+            try {
+                const settingStore = useSettingStore();
+                if (settingStore.activePanel !== 'function') {
+                    settingStore.activePanel = 'function';
+                }
+                if (settingStore.functionTab !== 'workspace') {
+                    settingStore.setFunctionTab('workspace');
+                }
+            } catch (e) {}
+
+            let result = await this.openTab(path);
+            if (!result || !result.success) {
+                const existing = this.tabs.find(t => t.path === path);
+                if (existing) {
+                    this.activateTab(path);
+                    result = { success: true };
+                }
+            }
+            if (line) {
+                this._revealWhenReady(path, line, column || 1);
+            }
+            return result;
+        },
+
+        _revealWhenReady(path, line, column, attempts = 0) {
+            if (attempts > 20) return;
+            const editor = this.editorInstances ? this.editorInstances[path] : null;
+            if (editor) {
+                try {
+                    editor.revealLineInCenter(line);
+                    editor.setPosition({ lineNumber: line, column: column || 1 });
+                    editor.focus();
+                } catch (e) {}
+                return;
+            }
+            setTimeout(() => this._revealWhenReady(path, line, column, attempts + 1), 50);
         },
 
         async openTabReadOnly(path, isExternal) {
@@ -386,6 +432,12 @@ const useEditorTabStore = defineStore("editorTabStore", {
         _cleanupProviders(path) {
             delete this.contentProviders[path];
             delete this.viewStateProviders[path];
+            if (window.LSPIdleAutoStopManager && window.getLanguageByExtension) {
+                try {
+                    const lang = window.getLanguageByExtension(path);
+                    if (lang) window.LSPIdleAutoStopManager.onFileClosed(lang, path);
+                } catch (e) {}
+            }
         },
 
         onFileRenamed(oldPath, newPath) {

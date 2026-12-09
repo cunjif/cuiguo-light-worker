@@ -2385,6 +2385,7 @@
     <!-- 2. Pinia 状态管理 Store -->
     <script src="js/stores.js"></script>
     <!-- 2.0.1 设计令牌常量 -->
+    <script src="js/utils/logger.js"></script>
     <script src="js/design-tokens.js"></script>
     <!-- 2.1 Workspace Store -->
     <script src="js/workspace-store.js"></script>
@@ -2409,10 +2410,16 @@
     <!-- 3.1.2.2 语言映射与导航配置 -->
     <script src="js/language-config.js"></script>
     <!-- 3.1.2.2a 代码导航核心模块 -->
+    <script src="js/code-navigation/file-uri-utils.js"></script>
     <script src="js/code-navigation/navigation-level-resolver.js"></script>
+    <script src="js/code-navigation/provider-registry.js"></script>
+    <script src="js/code-navigation/hover-fallback-parser.js"></script>
     <script src="js/code-navigation/hover-provider-registry.js"></script>
     <script src="js/code-navigation/definition-provider-registry.js"></script>
     <script src="js/code-navigation/go-to-definition-action.js"></script>
+    <script src="js/code-navigation/static-symbol-parser.js"></script>
+    <script src="js/code-navigation/file-symbol-search.js"></script>
+    <script src="js/code-navigation/symbol-outline-panel.js"></script>
     <script src="js/code-navigation/code-navigation-manager.js"></script>
     <!-- 3.1.2.2b LSP 桥接层模块 -->
     <script src="js/lsp/lsp-server-status-manager.js"></script>
@@ -2430,6 +2437,7 @@
     <script src="js/lsp/lsp-folding-range-provider-registry.js"></script>
     <script src="js/lsp/lsp-idle-auto-stop-manager.js"></script>
     <script src="js/lsp/lsp-file-watcher-manager.js"></script>
+    <script src="js/library/ts-library-loader.js"></script>
     <!-- 3.1.2.3 Markdown 富渲染管道 -->
     <script src="js/markdown-render.js"></script>
     <!-- 3.1.1 Editor 快捷键模块 -->

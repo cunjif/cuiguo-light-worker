@@ -62,11 +62,25 @@ const LSPServerStatusManager = {
             if (!config || !config.enabled) return false;
             this._statusMap.set(language, LSP_SERVER_STATUS.STARTING);
             this._notifyCallbacks(language, LSP_SERVER_STATUS.STARTING);
+            let rootUri = config.rootUri;
+            if (!rootUri) {
+                try {
+                    const wsStore = useWorkspaceStore();
+                    const workspacePath = wsStore.activeWorkspace && wsStore.activeWorkspace.path;
+                    if (workspacePath) {
+                        rootUri = window.FileUriUtils ? window.FileUriUtils.toUri(workspacePath).toString() : workspacePath;
+                    }
+                } catch (e) {}
+            }
             const result = await window.lspAPI.startServer(
-                language, config.command, config.args, config.rootUri
+                language, config.command, config.args, rootUri
             );
+            if (!result || !result.success) {
+                console.error(`[LSP] ${language} 启动失败`, { command: config.command, rootUri, result });
+            }
             return result && result.success;
         } catch (e) {
+            console.error(`[LSP] ${language} 启动异常`, e);
             this._statusMap.set(language, LSP_SERVER_STATUS.ERROR);
             this._notifyCallbacks(language, LSP_SERVER_STATUS.ERROR);
             return false;
